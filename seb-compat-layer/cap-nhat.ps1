@@ -38,10 +38,19 @@ if ($busy) {
     Start-Sleep -Seconds 3
 }
 
-$zip = Join-Path $env:TEMP ("seb-layer-" + $Branch + ".zip")
+# pin the exact commit: GitHub caches the branch archive for a few minutes and would hand back
+# the previous build (which is how a stale installer got copied over a fixed one)
+$sha = $null
+try {
+    $sha = (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/commits/$Branch" -Headers @{ 'User-Agent' = 'seb-compat-layer' } -TimeoutSec 30).sha
+} catch { "khong lay duoc commit sha, dung branch archive" }
+$url = if ($sha) { "https://github.com/$Repo/archive/$sha.zip" } else { "https://github.com/$Repo/archive/refs/heads/$Branch.zip" }
+$zip = Join-Path $env:TEMP ("seb-layer-" + ($(if ($sha) { $sha.Substring(0, 8) } else { $Branch })) + ".zip")
 $tmp = Join-Path $env:TEMP ("seb-layer-" + [guid]::NewGuid().ToString('N').Substring(0,8))
-"tai ban moi: https://github.com/$Repo/archive/refs/heads/$Branch.zip"
-Invoke-WebRequest -Uri "https://github.com/$Repo/archive/refs/heads/$Branch.zip" -OutFile $zip -UseBasicParsing -TimeoutSec 120
+"tai ban moi: $url"
+if (-not (Test-Path $zip)) {
+    Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 120
+}
 Expand-Archive -Path $zip -DestinationPath $tmp -Force
 
 $root = Get-ChildItem $tmp -Directory | Select-Object -First 1
@@ -70,4 +79,5 @@ if (-not $hit) { throw "xac minh that bai: khong thay GAC entry cho version $ver
 ""
 "xong: $old -> $want"
 "kiem tra: Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 25"
+
 
