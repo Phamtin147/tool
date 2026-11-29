@@ -14,9 +14,9 @@ param(
 $ErrorActionPreference = 'Stop'
 # --- locate Safe Exam Browser (no hard-coded path) ---
 . (Join-Path $PSScriptRoot 'lib\SebEnv.ps1')
-if (-not $SebDir) { $SebDir = Get-SebDir }
-if (-not $SebDir) { throw "Khong tim thay Safe Exam Browser tren may nay (da thu registry service + Program Files)." }
-if (-not (Test-Path $SebDir)) { throw "SEB dir khong ton tai: $SebDir" }
+if (-not $SebDir) { $SebDir = Assert-SebInstalled } else { if (-not (Test-Path $SebDir)) { throw "SEB dir khong ton tai: $SebDir" } }
+"SEB       : $SebDir"
+"SEB build : " + ((Get-Item (Join-Path $SebDir 'Application\SafeExamBrowser.exe')).VersionInfo.FileVersion)
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     if ($NoElevate) { throw "needs administrator" }
@@ -135,6 +135,7 @@ if ($code -ne 0) {
 "  2) kiem:   Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 20"
 "     can thay 'start pid=...' cua tien trinh SafeExamBrowser + 3 dong patch"
 "  3) go:     .\4-uninstall-payload.ps1"
+
 
 
 

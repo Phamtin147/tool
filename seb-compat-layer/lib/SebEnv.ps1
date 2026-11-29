@@ -1,4 +1,4 @@
-# SebEnv.ps1 - locate Safe Exam Browser on any machine (no hard-coded paths).
+﻿# SebEnv.ps1 - locate Safe Exam Browser on any machine (no hard-coded paths).
 # Dot-source this from scripts:  . (Join-Path $PSScriptRoot 'lib\SebEnv.ps1')
 
 function Get-SebDir {
@@ -45,4 +45,31 @@ function Get-ClrVersion {
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (Test-Path $csc) { return '4.0.30319 (ok)' }
     return $null
+}
+
+function Assert-SebInstalled {
+    $dir = Get-SebDir
+    if (-not $dir) {
+        throw @"
+Chua cai Safe Exam Browser tren may nay.
+
+Thu tu dung:
+  1) cai SEB goc truoc (goi cai cua truong, vd CaiDatSEB_3.10.2.exe) - can admin
+  2) kiem tra: Get-Service SafeExamBrowser   va   Test-Path "${env:ProgramFiles}\SafeExamBrowser\Application\SafeExamBrowser.exe"
+  3) roi moi chay lai: .\cai-dat.cmd
+Neu SEB nam o duong dan khac: .\3-install-payload.ps1 -SebDir "D:\...\SafeExamBrowser"
+"@
+    }
+    $svc = Get-Service -Name 'SafeExamBrowser' -ErrorAction SilentlyContinue
+    if (-not $svc) {
+        "CANH BAO: khong thay service 'SafeExamBrowser'. Lop nay can service nay de xac dinh duong dan va khoi dong lai."
+    }
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path $csc)) {
+        throw "Thieu .NET Framework 4.x (khong thay $csc). Bat Windows feature '.NET Framework 4.8' roi thu lai."
+    }
+    if ([Environment]::OSVersion.Version.Build -lt 19041) {
+        "CANH BAO: Windows build $([Environment]::OSVersion.Version.Build) < 19041 - WDA_EXCLUDEFROMCAPTURE khong ho tro, chuc nang chup man hinh se khac."
+    }
+    return $dir
 }
