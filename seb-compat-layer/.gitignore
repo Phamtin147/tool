@@ -1,0 +1,14 @@
+build/
+out/
+*.log
+*.pfx
+*.cer
+*.snk
+proxy/Proxy.exe
+inject/client/*.exe
+inject/client/*.dll
+inject/client/*.lib
+inject/client/*.obj
+inject/client/*.exp
+inject/client/mscoree.def
+*.user

@@ -1,0 +1,3 @@
+﻿# host|TenHeader|hash|<KEY>        -> value = sha256(url + KEY)
+# host|TenHeader|<gia tri co dinh>
+# msqn.fpt.edu.vn|X-SafeExamBrowser-ConfigKeyHash|hash|PASTE_CONFIG_KEY_HERE

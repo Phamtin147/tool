@@ -20,6 +20,7 @@ Tổng hợp các công cụ tự động hóa, giải bài tập AI, hỗ trợ
 | **[`quiz-led-solver/`](./quiz-led-solver/README.md)** | **Quiz LED Solver** | Python CLI (Linux) | Tự động quét ảnh chụp màn hình câu hỏi, gọi Vision AI giải đáp án và báo tín hiệu bằng nháy đèn bàn phím (Caps Lock LED). |
 | **[`tool-auto-write/`](./tool-auto-write/README.md)** | **Tool Auto Write** | Bash / Python (`ydotool`) | Tự động gõ nội dung văn bản/code từ file vào các cửa sổ máy ảo VM, trình duyệt chống paste. |
 | **[`firefox-video-control/`](./firefox-video-control/README.md)** | **LevelUp Video Control** | Firefox Extension | Điều khiển phát video, tăng tốc 1.5x/2x/4x, tự động chuyển tab khi video kết thúc trên nền tảng LevelUp Akajob. |
+| **[`seb-compat-layer/`](./seb-compat-layer/README.md)** | **SEB Compatibility Layer** | Windows (.NET 4.8) | Khoi phuc Alt+Tab, taskbar, clipboard, chup man hinh va mo ung dung khi Safe Exam Browser chay kiosk; nap payload qua GAC + AppDomainManager, khong sua file SEB. |
 
 ---
 
