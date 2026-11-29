@@ -26,7 +26,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 $build = Join-Path $PSScriptRoot 'build'
 $snk   = Join-Path $build 'SebPatch.snk'
 $dll   = Join-Path $build 'SebPatch.dll'
-$src   = @((Join-Path $PSScriptRoot 'inject\Payload.cs'), (Join-Path $PSScriptRoot 'inject\EnvBridge.cs'))
+$src   = @((Join-Path $PSScriptRoot 'inject\Payload.cs'), (Join-Path $PSScriptRoot 'inject\EnvBridge.cs'), (Join-Path $PSScriptRoot 'inject\ProcHook.cs'))
 $csc   = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 
@@ -46,8 +46,10 @@ if (-not (Test-Path $snk)) {
 
 # 3. signed build
 "building signed payload..."
-& $csc /nologo /target:library /keyfile:"$snk" /out:"$dll" /reference:System.dll /reference:System.Drawing.dll $src
-if (-not (Test-Path $dll)) { throw "build failed" }
+Remove-Item $dll -Force -ErrorAction SilentlyContinue
+& $csc /nologo /target:library /keyfile:"$snk" /out:"$dll" /reference:System.dll /reference:System.Drawing.dll $src 2>&1 |
+    Where-Object { $_ -notmatch 'warning CS0105' } | ForEach-Object { "  $_" }
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dll)) { throw "build failed (csc exit $LASTEXITCODE)" }
 
 $an  = [Reflection.AssemblyName]::GetAssemblyName($dll)
 $tok = ($an.GetPublicKeyToken() | ForEach-Object { $_.ToString('x2') }) -join ''
@@ -57,7 +59,15 @@ $ver = $an.Version.ToString()
 # 4. install into the GAC (.NET 4 GAC is a plain folder tree, no gacutil needed)
 $gacDir = Join-Path $env:WINDIR ("Microsoft.NET\assembly\GAC_MSIL\{0}\v4.0_{1}__{2}" -f $an.Name, $ver, $tok)
 New-Item -ItemType Directory -Force -Path $gacDir | Out-Null
-Copy-Item $dll (Join-Path $gacDir 'SebPatch.dll') -Force
+# only the client/runtime lock the assembly, the service must stay alive
+$busy = Get-Process | Where-Object { $_.Name -match '^(SafeExamBrowser|SafeExamBrowser\.Client|CefSharp)' -and $_.Name -ne 'SafeExamBrowser.Service' }
+if ($busy) {
+    "closing SEB processes holding the assembly: " + ($busy.Name -join ', ')
+    $busy | ForEach-Object { try { $_.Kill() } catch { } }
+    Start-Sleep -Seconds 3
+}
+try { Copy-Item $dll (Join-Path $gacDir 'SebPatch.dll') -Force }
+catch { throw "GAC copy failed: $($_.Exception.Message)" }
 "gac      : $gacDir"
 
 $asmName  = "$($an.Name), Version=$ver, Culture=neutral, PublicKeyToken=$tok"
@@ -104,4 +114,5 @@ if ($code -ne 0) {
 "  2) kiem:   Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 20"
 "     can thay 'start pid=...' cua tien trinh SafeExamBrowser + 3 dong patch"
 "  3) go:     .\4-uninstall-payload.ps1"
+
 
