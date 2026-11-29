@@ -130,7 +130,7 @@ if ($code -ne 0) {
 }
 
 ""
-"CÃ€I XONG."
+"CAI XONG."
 "  1) mo de:  .\mo-seb.cmd"
 "  2) kiem:   Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 20"
 "     can thay 'start pid=...' cua tien trinh SafeExamBrowser + 3 dong patch"
