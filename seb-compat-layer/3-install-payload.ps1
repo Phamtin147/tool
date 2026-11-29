@@ -59,7 +59,7 @@ $verFile = Join-Path $build 'Version.g.cs'
 "@ | Set-Content -Encoding UTF8 $verFile
 
 Remove-Item $dll -Force -ErrorAction SilentlyContinue
-& $csc /nologo /target:library /keyfile:"$snk" /out:"$dll" /reference:System.dll /reference:System.Drawing.dll @src $verFile 2>&1 |
+& $csc /nologo /target:library /keyfile:"$snk" /out:"$dll" /reference:System.dll /reference:System.Drawing.dll $src $verFile 2>&1 |
     Where-Object { $_ -notmatch 'warning CS0105' } | ForEach-Object { "  $_" }
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dll)) { throw "build failed (csc exit $LASTEXITCODE)" }
 
@@ -129,6 +129,7 @@ if ($code -ne 0) {
 "  2) kiem:   Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 20"
 "     can thay 'start pid=...' cua tien trinh SafeExamBrowser + 3 dong patch"
 "  3) go:     .\4-uninstall-payload.ps1"
+
 
 
 
