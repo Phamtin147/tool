@@ -8,11 +8,15 @@
 #   => signed assembly in the GAC (resolvable by every .NET process) + Machine/User variables.
 #      The payload has a guard: it only acts when ProcessName starts with "SafeExamBrowser".
 param(
-    [string]$SebDir = 'C:\Program Files\SafeExamBrowser',
+    [string]$SebDir = '',
     [switch]$NoElevate
 )
 $ErrorActionPreference = 'Stop'
-
+# --- locate Safe Exam Browser (no hard-coded path) ---
+. (Join-Path $PSScriptRoot 'lib\SebEnv.ps1')
+if (-not $SebDir) { $SebDir = Get-SebDir }
+if (-not $SebDir) { throw "Khong tim thay Safe Exam Browser tren may nay (da thu registry service + Program Files)." }
+if (-not (Test-Path $SebDir)) { throw "SEB dir khong ton tai: $SebDir" }
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     if ($NoElevate) { throw "needs administrator" }
@@ -131,6 +135,7 @@ if ($code -ne 0) {
 "  2) kiem:   Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 20"
 "     can thay 'start pid=...' cua tien trinh SafeExamBrowser + 3 dong patch"
 "  3) go:     .\4-uninstall-payload.ps1"
+
 
 
 

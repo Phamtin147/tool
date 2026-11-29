@@ -1,6 +1,6 @@
 # Cách dùng hằng ngày (thẻ tra nhanh)
 
-Mọi file nằm trong `seb-lab\`. Chỉ cần nhớ 4 nút bấm.
+Áp dụng cho mọi máy đã cài lớp tương thích. Không phụ thuộc đường dẫn hay tên người dùng.
 
 ---
 
@@ -8,16 +8,16 @@ Mọi file nằm trong `seb-lab\`. Chỉ cần nhớ 4 nút bấm.
 
 Bấm đúp **`mo-seb.cmd`**
 
-- Nó mở SEB bằng đúng đường có payload.
+- Mở SEB đúng đường có payload.
 - Đợi ~15 giây: taskbar tự dựng lại (SEB giết shell lúc khởi động).
-- Nếu có sẵn file đề: `mo-seb.cmd "D:\...\de-thi.seb"`
+- Có sẵn file đề: `mo-seb.cmd "D:\...\de-thi.seb"`
 
-Kiểm tra nhanh (tuỳ chọn):
+Kiểm tra (tuỳ chọn):
 
 ```powershell
 Get-Content "$env:TEMP\sebshots\payload.log" -Tail 20
 ```
-Phải có dòng `start pid=...` của **SafeExamBrowser.Client** + `WindowGuard.Register -> nop`.
+Cần thấy `start pid=...` của **SafeExamBrowser.Client** + `WindowGuard.Register -> nop`.
 
 ---
 
@@ -25,10 +25,10 @@ Phải có dòng `start pid=...` của **SafeExamBrowser.Client** + `WindowGuard
 
 | Muốn | Làm |
 |---|---|
-| Sang app khác | **Alt+Tab** (giờ chạy native) |
-| Mở Start menu | phím **Win** hoặc **Ctrl+Esc** |
-| Về lại đề | **Alt+Tab** chọn cửa sổ SEB hoặc **F10** |
-| Mở app mới | bình thường (Start menu → gõ tên) — không còn bị kill |
+| Sang app khác | **Alt+Tab** |
+| Mở Start menu | **Win** hoặc **Ctrl+Esc** |
+| Về lại đề | **Alt+Tab** chọn cửa sổ SEB, hoặc **F10** |
+| Mở app mới | bình thường (Start menu → gõ tên) |
 
 ---
 
@@ -36,12 +36,12 @@ Phải có dòng `start pid=...` của **SafeExamBrowser.Client** + `WindowGuard
 
 | Cách | Kết quả |
 |---|---|
-| **Win+Shift+S** | chọn vùng → ảnh vào clipboard → **Ctrl+V** dán được |
-| **PrintScreen** | ảnh vào clipboard → Ctrl+V |
-| **`chup-nhanh.cmd`** | chụp thẳng cửa sổ đề → clipboard + lưu PNG, in ra đường dẫn |
-| **`chup-de.cmd`** | chỉ lưu PNG vào `Desktop\anh-de-thi\` (không đụng clipboard) |
+| **Win+Shift+S** | chọn vùng → clipboard → **Ctrl+V** dán được |
+| **PrintScreen** | ảnh vào clipboard |
+| **`chup-nhanh.cmd`** | chụp cửa sổ đề → clipboard + lưu PNG, in đường dẫn |
+| **`chup-de.cmd`** | chỉ lưu PNG, không đụng clipboard |
 
-Ảnh tự lưu tại: `C:\Users\<bạn>\Desktop\anh-de-thi\de-thi_<ngày>_<giờ>.png`
+Ảnh lưu tại: `%USERPROFILE%\Desktop\anh-de-thi\de-thi_<ngày>_<giờ>.png`
 
 ---
 
@@ -50,19 +50,19 @@ Phải có dòng `start pid=...` của **SafeExamBrowser.Client** + `WindowGuard
 | Hiện tượng | Bấm |
 |---|---|
 | Mất taskbar, màn hình trống | **`bat-taskbar.cmd`** |
-| SEB báo lỗi service / mở không lên | **`sua-service.cmd`** → rồi `mo-seb.cmd` **một lần** |
+| SEB báo lỗi service / không mở lên | **`sua-service.cmd`** → rồi `mo-seb.cmd` **một lần** |
 | PowerShell không mở được | **`sua-loi-env.cmd`** → rồi `3-install-payload.ps1` |
-| Không chắc đang bật patch gì | **`0-diag.ps1`** |
+| Muốn xem đang bật patch gì | **`0-diag.ps1`** |
 | Muốn trả máy về như cũ | **`4-uninstall-payload.ps1`** |
 
 ---
 
 ## 5. Ba nguyên tắc để không hỏng
 
-1. **Đừng kill SEB bằng Task Manager.** Kill ngang ⇒ service giữ session treo ⇒ lần sau không mở được.
-   Thoát bằng nút của SEB, hoặc `sua-service.cmd`.
+1. **Đừng kill SEB bằng Task Manager.** Kill ngang ⇒ service giữ session treo ⇒ lần sau không mở
+   được. Thoát bằng nút của SEB, hoặc `sua-service.cmd`.
 2. **Đừng để lệch version.** Sau mỗi lần sửa payload phải chạy `3-install-payload.ps1`
-   (nó build → ký → GAC → set biến → restart service → tự kiểm tra).
+   (build → ký → GAC → set biến → restart service → tự kiểm tra).
 3. **Đừng copy `SebPatch.dll` vào thư mục cài SEB.** Chỉ dùng GAC; file trong `Program Files`
    làm SEB báo `integrity is compromised`.
 
@@ -73,6 +73,6 @@ Phải có dòng `start pid=...` của **SafeExamBrowser.Client** + `WindowGuard
 | Log | Đường dẫn |
 |---|---|
 | Payload (patch, watchdog) | `%TEMP%\sebshots\payload.log` |
-| Ảnh chụp | `%TEMP%\sebshots\*.png` và `Desktop\anh-de-thi\` |
+| Ảnh chụp | `%TEMP%\sebshots\*.png` và `%USERPROFILE%\Desktop\anh-de-thi\` |
 | SEB runtime | `%LOCALAPPDATA%\SafeExamBrowser\Logs\*_Runtime.log` |
 | SEB service | `%LOCALAPPDATA%\SafeExamBrowser\Logs\*_Service.log` |

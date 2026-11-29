@@ -1,5 +1,10 @@
-# 0-diag.ps1 - What is actually restricting the machine right now?
-param([string]$SebDir = 'C:\Program Files\SafeExamBrowser')
+﻿# 0-diag.ps1 - What is actually restricting the machine right now?
+param([string]$SebDir = '')
+# --- locate Safe Exam Browser (no hard-coded path) ---
+. (Join-Path $PSScriptRoot 'lib\SebEnv.ps1')
+if (-not $SebDir) { $SebDir = Get-SebDir }
+if (-not $SebDir) { "WARNING: khong tim thay Safe Exam Browser tren may nay" }
+elseif (-not (Test-Path $SebDir)) { "WARNING: SEB dir khong ton tai: $SebDir" }
 $ErrorActionPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'lib\SebLab.ps1')
 [void][SebLab.Api]::SetProcessDpiAwarenessContext([IntPtr](-4))
@@ -43,3 +48,6 @@ if (Test-Path $log) { "--- last 12 lines ---"; Get-Content $log -Tail 12 }
 
 "`n=== capture support on this Windows build ==="
 "build {0} - WDA_EXCLUDEFROMCAPTURE supported: {1}" -f [Environment]::OSVersion.Version, ([Environment]::OSVersion.Version.Build -ge 19041)
+
+
+

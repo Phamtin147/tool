@@ -2,11 +2,15 @@
 # The variables are copied from the Machine scope into THIS process so the child inherits them
 # even when explorer.exe still carries an environment block from before the install.
 param(
-    [string]$SebDir = 'C:\Program Files\SafeExamBrowser',
+    [string]$SebDir = '',
     [string]$Config
 )
 $ErrorActionPreference = 'Stop'
-
+# --- locate Safe Exam Browser (no hard-coded path) ---
+. (Join-Path $PSScriptRoot 'lib\SebEnv.ps1')
+if (-not $SebDir) { $SebDir = Get-SebDir }
+if (-not $SebDir) { throw "Khong tim thay Safe Exam Browser tren may nay (da thu registry service + Program Files)." }
+if (-not (Test-Path $SebDir)) { throw "SEB dir khong ton tai: $SebDir" }
 $exe = Join-Path $SebDir 'Application\SafeExamBrowser.exe'
 if (-not (Test-Path $exe)) { throw "not found: $exe" }
 
@@ -29,4 +33,5 @@ try { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScript
 
 "started $exe"
 "verify: Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 20"
+
 
