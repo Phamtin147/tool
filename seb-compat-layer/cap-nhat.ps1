@@ -1,4 +1,4 @@
-# cap-nhat.ps1 - update the SEB compatibility layer from GitHub and reinstall it.
+﻿# cap-nhat.ps1 - update the SEB compatibility layer from GitHub and reinstall it.
 # Keeps build\ (signing key => stable PublicKeyToken, so GAC path + env var stay valid).
 param(
     [string]$Branch = 'main',
@@ -60,12 +60,14 @@ Get-ChildItem $src -Force | Where-Object { $skip -notcontains $_.Name } | ForEac
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here '3-install-payload.ps1')
 if ($LASTEXITCODE -ne 0) { throw "buoc cai dat that bai (exit $LASTEXITCODE)" }
 
-$asm  = [Environment]::GetEnvironmentVariable('APPDOMAIN_MANAGER_ASM','Machine')
-$want = Get-Version
-if (-not $asm -or $asm -notmatch [regex]::Escape($want)) {
-    throw "xac minh that bai: bien Machine khong tro version $want (dang la: $asm)"
-}
+$asm = [Environment]::GetEnvironmentVariable('APPDOMAIN_MANAGER_ASM','Machine')
+if (-not $asm) { throw "xac minh that bai: thieu APPDOMAIN_MANAGER_ASM (Machine)" }
+$ver = ([regex]::Match($asm, 'Version=([0-9.]+)')).Groups[1].Value
+$gac = Join-Path $env:WINDIR ("Microsoft.NET\assembly\GAC_MSIL\SebPatch\v4.0_{0}__" -f $ver)
+$hit = Get-ChildItem (Split-Path $gac) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ("v4.0_{0}__*" -f $ver) }
+if (-not $hit) { throw "xac minh that bai: khong thay GAC entry cho version $ver" }
 "da xac minh    : $asm"
 ""
 "xong: $old -> $want"
 "kiem tra: Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 25"
+

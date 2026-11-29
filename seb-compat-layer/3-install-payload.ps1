@@ -46,8 +46,20 @@ if (-not (Test-Path $snk)) {
 
 # 3. signed build
 "building signed payload..."
+# assembly version must be unique per build, otherwise the GAC file is locked by a running process
+$base = Get-Date '2026-01-01'
+$buildDay = [int]((Get-Date) - $base).TotalDays
+$rev   = [int]((Get-Date).TimeOfDay.TotalMinutes)
+$gacRoot = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\SebPatch'
+while (Test-Path (Join-Path $gacRoot ("v4.0_1.1.{0}.{1}__" -f $buildDay, $rev))) { $rev++ }
+$verFile = Join-Path $build 'Version.g.cs'
+@"
+[assembly: System.Reflection.AssemblyVersion("1.1.$buildDay.$rev")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.$buildDay.$rev")]
+"@ | Set-Content -Encoding UTF8 $verFile
+
 Remove-Item $dll -Force -ErrorAction SilentlyContinue
-& $csc /nologo /target:library /keyfile:"$snk" /out:"$dll" /reference:System.dll /reference:System.Drawing.dll $src 2>&1 |
+& $csc /nologo /target:library /keyfile:"$snk" /out:"$dll" /reference:System.dll /reference:System.Drawing.dll @src $verFile 2>&1 |
     Where-Object { $_ -notmatch 'warning CS0105' } | ForEach-Object { "  $_" }
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dll)) { throw "build failed (csc exit $LASTEXITCODE)" }
 
@@ -68,6 +80,9 @@ if ($busy) {
 }
 try { Copy-Item $dll (Join-Path $gacDir 'SebPatch.dll') -Force }
 catch { throw "GAC copy failed: $($_.Exception.Message)" }
+# remove previous versions so only the current one stays
+Get-ChildItem $gacRoot -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -ne $gacDir } | ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 "gac      : $gacDir"
 
 $asmName  = "$($an.Name), Version=$ver, Culture=neutral, PublicKeyToken=$tok"
@@ -114,5 +129,7 @@ if ($code -ne 0) {
 "  2) kiem:   Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 20"
 "     can thay 'start pid=...' cua tien trinh SafeExamBrowser + 3 dong patch"
 "  3) go:     .\4-uninstall-payload.ps1"
+
+
 
 

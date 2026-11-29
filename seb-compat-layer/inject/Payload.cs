@@ -11,8 +11,6 @@ using System.Text;
 using System.Threading;
 using System.Reflection;
 
-[assembly: AssemblyVersion("1.1.0.3")]
-[assembly: AssemblyFileVersion("1.1.0.3")]
 
 namespace SebPatch
 {
@@ -810,6 +808,7 @@ namespace SebPatch
         }
     }
 }
+
 
 
 
