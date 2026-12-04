@@ -137,16 +137,17 @@ cold-start test exit code: 0
 Xác minh payload đã vào **cả Runtime và Client**:
 
 ```powershell
-Get-Content "$env:TEMP\sebshots\payload.log" -Tail 30
+powershell -File .\tools\verify-payload.ps1
 ```
 
-Điều kiện đạt:
+Điều kiện đạt (`RESULT: OK`):
 
 - **≥ 2 dòng** `start pid=...` (một cho Runtime, một cho Client)
 - `envbridge: re-exported APPDOMAIN_MANAGER_ASM`
-- `patch: WindowGuard.Register -> nop` và `patch: Clipboard.Timer_Elapsed -> nop`
+- đủ 14 dòng `patch:`, gồm `MouseHookCallback -> false` và `WindowGuard.Triage -> nop`
 
-Thiếu dòng `start` của `SafeExamBrowser.Client` ⇒ payload không tới tiến trình con; xem mục 7.
+Thiếu dòng `start` của `SafeExamBrowser.Client` ⇒ payload không tới tiến trình con; bật
+`setx /M SEBPATCH_PROCHOOK 1` rồi chạy lại `3-install-payload.ps1` (xem mục 7).
 
 ---
 
@@ -242,3 +243,51 @@ sử dụng vào tên file, tên nhánh hay message.
 
 Xoá GAC entry, biến môi trường (Machine + User), và file sót trong thư mục SEB.
 SEB trở lại hành vi mặc định ở lần mở kế tiếp.
+
+---
+
+## 10. Bảng patch của bản 1.2 (SEB 3.10.2)
+
+| Assembly | Method | Kết quả | Vì sao |
+|---|---|---|---|
+| `Monitoring` | `RemoteSessionDetector.IsRemoteSession` | `false` | chặn "Remote Session Detected" |
+| `Monitoring` | `VirtualMachineDetector.IsVirtualMachine` | `false` | chặn "Virtual Machine Detected" |
+| `Monitoring` | `Keyboard.KeyboardInterceptor.KeyboardHookCallback` | `false` | SEB thôi nuốt Alt+Tab / Win |
+| `Monitoring` | `Mouse.MouseInterceptor.MouseHookCallback` | `false` | **mới**: chuột phải/giữa không bị nuốt toàn desktop |
+| `Monitoring` | `Applications.ApplicationMonitor.{MonitorProcesses,MonitorWindows,SystemEvent_WindowChanged,Timer_Elapsed,HandleExplorerStart}` | `nop` | không kill/ẩn app lạ |
+| `Monitoring` | `Applications.ApplicationMonitor.{TryTerminate,TryHide}` | `false` | không kill/ẩn cửa sổ |
+| `Monitoring` | `Applications.ApplicationMonitor.IsAllowed` | `true` | mọi app "được phép" |
+| `Monitoring` | `Clipboard.{Timer_Elapsed,Terminate}` | `nop` | clipboard không bị xoá theo timer |
+| `Monitoring` | `Display.DisplayMonitor+<>c.<>9__13_0..3` | `false` | đếm display = 0, không shutdown vì màn hình phụ |
+| `UserInterface.Shared` | `WindowGuard.{Register,Guard,Triage}` | `nop` | SEB không đặt `WDA_EXCLUDEFROMCAPTURE` → chụp được (**bỏ qua nếu `SEBPATCH_KEEP_WDA=1`**) |
+
+## 11. Cờ môi trường
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `SEBPATCH_PROCHOOK` | tắt | `1` = bật detour `Process.Start` (chỉ khi Client không nhận payload) |
+| `SEBPATCH_KEEP_WDA` | tắt | `1` = **giữ** bảo vệ chụp của SEB (bài có screen proctoring) |
+| `SEBPATCH_NO_FREEZE` | tắt | `1` = tắt Freezer (chẩn đoán) |
+| `SEBPATCH_KBHOOK` | bật | `0` = không cài low-level keyboard hook |
+| `SEBPATCH_DIR` | `%TEMP%\sebshots` | nơi ghi `payload.log` + ảnh |
+
+## 12. Proxy (chỉ khi cần chèn header / BEK)
+
+```powershell
+cd proxy
+powershell -NoProfile -Command "Add-Type -OutputAssembly .\Proxy.exe -TypeDefinition (Get-Content .\Proxy.cs -Raw) -ReferencedAssemblies System.Net,System.Security"
+.\Proxy.exe --trust            # cài CA vào CurrentUser\Root (một lần)
+.\Proxy.exe --port=8877        # tunnel mặc định, MITM chỉ host có rule
+```
+
+`inject.txt`:
+
+```
+msqn.fpt.edu.vn|X-SafeExamBrowser-RequestHash|hash|<BROWSER_EXAM_KEY>
+```
+
+- Chỉ host khớp rule mới bị giải mã TLS; mọi host khác đi tunnel nguyên bản → không phá SEB Server/SSO.
+- `--mitm-all` để bật lại hành vi cũ (MITM tất cả) — chỉ dùng khi debug.
+- Client dùng SChannel (curl/PowerShell) cần `--ssl-no-revoke`; Chrome/Edge/Brave không cần.
+- Kiểm tra: log `proxy.log` phải có `inject <Header> = <sha256>` khớp
+  `sha256(requestURL + KEY)`.

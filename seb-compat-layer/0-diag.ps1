@@ -1,4 +1,4 @@
-﻿# 0-diag.ps1 - What is actually restricting the machine right now?
+# 0-diag.ps1 - What is actually restricting the machine right now?
 param([string]$SebDir = '')
 # --- locate Safe Exam Browser (no hard-coded path) ---
 . (Join-Path $PSScriptRoot 'lib\SebEnv.ps1')
@@ -44,7 +44,11 @@ $dll = Join-Path $SebDir 'Application\SebPatch.dll'
 "APPDOMAIN_MANAGER_TYPE (user) : {0}" -f [Environment]::GetEnvironmentVariable('APPDOMAIN_MANAGER_TYPE','User')
 $log = Join-Path $env:TEMP 'sebshots\payload.log'
 "payload log : $log  (exists: {0})" -f (Test-Path $log)
-if (Test-Path $log) { "--- last 12 lines ---"; Get-Content $log -Tail 12 }
+if (Test-Path $log) {
+    "--- last 12 lines ---"; Get-Content $log -Tail 12
+    "`n=== patch completeness ==="
+    try { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tools\verify-payload.ps1') -Log $log | Select-Object -Last 20 } catch { "verify-payload.ps1 loi: $($_.Exception.Message)" }
+}
 
 "`n=== capture support on this Windows build ==="
 "build {0} - WDA_EXCLUDEFROMCAPTURE supported: {1}" -f [Environment]::OSVersion.Version, ([Environment]::OSVersion.Version.Build -ge 19041)

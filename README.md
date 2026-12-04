@@ -20,7 +20,7 @@ Tổng hợp các công cụ tự động hóa, giải bài tập AI, hỗ trợ
 | **[`quiz-led-solver/`](./quiz-led-solver/README.md)** | **Quiz LED Solver** | Python CLI (Linux) | Tự động quét ảnh chụp màn hình câu hỏi, gọi Vision AI giải đáp án và báo tín hiệu bằng nháy đèn bàn phím (Caps Lock LED). |
 | **[`tool-auto-write/`](./tool-auto-write/README.md)** | **Tool Auto Write** | Bash / Python (`ydotool`) | Tự động gõ nội dung văn bản/code từ file vào các cửa sổ máy ảo VM, trình duyệt chống paste. |
 | **[`firefox-video-control/`](./firefox-video-control/README.md)** | **LevelUp Video Control** | Firefox Extension | Điều khiển phát video, tăng tốc 1.5x/2x/4x, tự động chuyển tab khi video kết thúc trên nền tảng LevelUp Akajob. |
-| **[`seb-compat-layer/`](./seb-compat-layer/README.md)** | **SEB Compatibility Layer** | Windows (.NET 4.8) | Khoi phuc Alt+Tab, taskbar, clipboard, chup man hinh va mo ung dung khi Safe Exam Browser chay kiosk; nap payload qua GAC + AppDomainManager, khong sua file SEB. |
+| **[`seb-compat-layer/`](./seb-compat-layer/README.md)** | **SEB Compatibility Layer** | Windows (.NET 4.8) | Khoi phuc Alt+Tab, taskbar, clipboard, chup man hinh va mo ung dung khi Safe Exam Browser 3.10.x chay kiosk; payload qua GAC + AppDomainManager, khong sua file SEB. Ban 1.2: thread-freezer chong crash, patch MouseInterceptor/WindowGuard.Triage, proxy tunnel + MITM theo host, `verify-payload` + smoke test. |
 | **[`google-one-ultra/`](./google-one-ultra/README.md)** | **Google One Ultra — Plan A** | Python + Frida + ADB | Đọc offer ẩn (`eft-12m`) qua Play Billing để đăng ký Google One 30GB + Gmail Add-on 12 tháng 0 ₫, rồi hoán item sang `g1.ai.pro` (AI Ultra). Có GUI web, vá 4 lỗi thực tế, kèm phân tích vì sao đơn bị "Đã Bãi Bỏ". |
 
 ---

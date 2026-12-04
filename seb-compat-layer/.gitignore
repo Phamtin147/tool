@@ -11,4 +11,7 @@ inject/client/*.lib
 inject/client/*.obj
 inject/client/*.exp
 inject/client/mscoree.def
+tests/run/
+tests/*.exe
+tests/*.dll
 *.user

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -9,12 +9,30 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
-using System.Reflection;
 
+// ============================================================================================
+//  SebPatch 1.2.0.0  -  compatibility layer payload (kiosk restore)
+//
+//  What changed vs 1.1.0.3 (stability + coverage):
+//   1. Start() is idempotent. AppDomainManager.InitializeNewDomain runs once per AppDomain, so
+//      every extra AppDomain used to spawn a second set of hook threads.
+//   2. Patcher writes code bytes with every other thread suspended (Freezer). Overwriting a JIT
+//      prologue while another thread executes it was the remaining crash source (torn opcodes
+//      -> AccessViolation inside the Runtime -> SEB tears the session down).
+//   3. Patches are idempotent and self-checking: an already patched method is skipped, a failed
+//      patch is retried by the patrol thread instead of being lost forever.
+//   4. New targets: MouseInterceptor.MouseHookCallback (right/middle button were swallowed for
+//      the whole desktop) and WindowGuard.Triage (re-armed the capture guard after Activate).
+//   5. ProcHook (the 12-byte JIT detour on Process.Start) is now opt-in (SEBPATCH_PROCHOOK=1).
+//      EnvBridge alone already propagates APPDOMAIN_MANAGER_* to children; the detour was the
+//      riskiest construct in the whole payload and is not needed on a stock install.
+//   6. Lower background cost: hook re-arm 15 s instead of 1 s, key poller backs off to 250 ms
+//      when SEB is not the foreground app, window sweep 400 ms with de-duplicated logging.
+//   7. Log file is append-only with a size cap; path overridable (SEBPATCH_DIR).
+// ============================================================================================
 
 namespace SebPatch
 {
-    // Injected into a .NET exam/browser client through APPDOMAIN_MANAGER_ASM.
     // Entry point used by the native injector (ICLRRuntimeHost::ExecuteInDefaultAppDomain).
     public static class Entry
     {
@@ -29,8 +47,8 @@ namespace SebPatch
     {
         public override void InitializeNewDomain(AppDomainSetup info)
         {
-            // The assembly may live in the GAC (so that every process can resolve it once the
-            // APPDOMAIN_MANAGER_* variables are global). Only act inside SEB processes.
+            // The assembly lives in the GAC, so it resolves for every process on the machine;
+            // the payload only acts inside SEB processes.
             try { if (Agent.IsTarget()) Agent.Start(); }
             catch { }
             base.InitializeNewDomain(info);
@@ -39,44 +57,91 @@ namespace SebPatch
 
     public static class Agent
     {
-        static readonly string OutDir = Path.Combine(Path.GetTempPath(), "sebshots");
         static readonly object Sync = new object();
+        static int _started;
+
+        static string OutDir
+        {
+            get
+            {
+                string o = SafeGet("SEBPATCH_DIR");
+                if (string.IsNullOrEmpty(o)) o = Path.Combine(Path.GetTempPath(), "sebshots");
+                return o;
+            }
+        }
         static string LogFile { get { return Path.Combine(OutDir, "payload.log"); } }
+
+        static StreamWriter _writer;
+        static long _written;
+        const long MaxLog = 512 * 1024;
+
+        // process scope first (lets a launcher scope the payload per session), then Machine
+        static string SafeGet(string name)
+        {
+            try
+            {
+                string v = Environment.GetEnvironmentVariable(name);
+                if (!string.IsNullOrEmpty(v)) return v;
+                return Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.Machine);
+            }
+            catch { return null; }
+        }
 
         public static void Start()
         {
+            if (Interlocked.Exchange(ref _started, 1) != 0) return;
             try { Directory.CreateDirectory(OutDir); } catch { }
             L("start pid=" + System.Diagnostics.Process.GetCurrentProcess().Id +
               " base=" + AppDomain.CurrentDomain.BaseDirectory);
 
-            // Job 0: neutralise "Remote Session Detected" / "Virtual Machine Detected".
-            // SafeExamBrowser.Monitoring.RemoteSessionDetector.IsRemoteSession() is
-            //     return SystemInformation.TerminalServerSession || integrityModule.IsRemoteSession();
-            // The native half returns true on some perfectly normal machines, so force the managed
-            // method to return false. It is reached through IRemoteSessionDetector => not inlined.
-            try { EnvBridge.Install(); } catch { }
-            try { ProcHook.Install(); } catch (Exception ex) { Agent.L("prochook install err " + ex.Message); }
+            // Job 0a: children must inherit APPDOMAIN_MANAGER_* (the CLR strips them from the
+            // process block while creating the AppDomain).
+            try { EnvBridge.Install(); } catch (Exception e) { L("envbridge err " + e.Message); }
+
+            // Job 0b: optional JIT detour on Process.Start for clients that clear the env block.
+            try
+            {
+                string opt = SafeGet("SEBPATCH_PROCHOOK");
+                if (opt == "1")
+                {
+                    if (!ProcHook.Install()) L("prochook: install failed (continuing without it)");
+                }
+                else L("prochook: disabled (SEBPATCH_PROCHOOK!=1)");
+            }
+            catch (Exception e) { L("prochook install err " + e.Message); }
 
             AppDomain.CurrentDomain.AssemblyLoad += delegate(object s, AssemblyLoadEventArgs a)
             {
                 try { PatchAssembly(a.LoadedAssembly); } catch { }
             };
-            foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+            Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < loaded.Length; i++)
             {
-                try { PatchAssembly(a); } catch { }
+                try { PatchAssembly(loaded[i]); } catch { }
             }
-            var p = new Thread(Patrol);
-            p.IsBackground = true; p.Name = "patch"; p.Start();
 
-            // Job 1: keep every window of this process capturable.
-            var w = new Thread(Watchdog);
-            w.IsBackground = true; w.Name = "wd"; w.Start();
+            // Everything above ran on the CLR's startup thread, before SEB code could be
+            // executing the methods we just rewrote; from now on patches can land on live code,
+            // so the freezer takes over.
+            Freezer.Armed = true;
 
-            // Job 2+3: keyboard hook (Alt+Tab out of the kiosk, hotkey screenshot).
-            var pk = new Thread(PollKeys);
-            pk.IsBackground = true; pk.Name = "poll"; pk.Start();
+            StartThread(Patrol, "patch");
+            StartThread(Watchdog, "wd");
+
+            // keyboard must own a message loop, and low level hooks need an STA-ish thread
+            StartThread(PollKeys, "poll");
             var h = new Thread(Keyboard);
             h.IsBackground = true; h.Name = "kbd"; h.SetApartmentState(ApartmentState.STA); h.Start();
+        }
+
+        static void StartThread(ThreadStart body, string name)
+        {
+            var t = new Thread(delegate()
+            {
+                try { body(); }
+                catch (Exception e) { L("thread " + name + " died: " + e.Message); }
+            });
+            t.IsBackground = true; t.Name = name; t.Start();
         }
 
         public static bool IsTarget()
@@ -88,88 +153,147 @@ namespace SebPatch
             }
             catch { return false; }
         }
+
         public static void L(string s)
         {
             lock (Sync)
             {
-                try { File.AppendAllText(LogFile, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + Environment.NewLine); }
-                catch { }
+                try
+                {
+                    if (_writer == null || _written > MaxLog)
+                    {
+                        if (_writer != null) { try { _writer.Dispose(); } catch { } _writer = null; }
+                        if (_written > MaxLog)
+                        {
+                            try { File.Delete(LogFile + ".1"); } catch { }
+                            try { File.Move(LogFile, LogFile + ".1"); } catch { }
+                            _written = 0;
+                        }
+                        var fs = new FileStream(LogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                        _writer = new StreamWriter(fs);
+                        _writer.AutoFlush = true;
+                    }
+                    string line = DateTime.Now.ToString("HH:mm:ss.fff") + " " + s;
+                    _writer.WriteLine(line);
+                    _written += line.Length + 2;
+                }
+                catch
+                {
+                    try { _writer = null; } catch { }
+                }
             }
         }
 
-        static readonly HashSet<Assembly> Patched = new HashSet<Assembly>();
+        // ------------------------------------------------------------------ patching
+
+        // Patch lines are logged once: PatchAssembly is re-run for every assembly by the patrol
+        // loop, and an idempotent patch reports "already applied" on every pass.
+        static readonly HashSet<string> _once = new HashSet<string>();
+        public static void LO(string s)
+        {
+            lock (Sync) { if (!_once.Add(s)) return; }
+            L(s);
+        }
+
+        static volatile bool _displayPatched;
 
         static void PatchAssembly(Assembly a)
         {
-            string n = a.GetName().Name;
-            if (Patched.Contains(a)) return;
+            string n;
+            try { n = a.GetName().Name; } catch { return; }
 
             if (n == "SafeExamBrowser.Monitoring")
             {
-                Patched.Add(a);
-
                 Type d1 = a.GetType("SafeExamBrowser.Monitoring.RemoteSessionDetector");
-                if (d1 != null && Patcher.ForceFalse(d1, "IsRemoteSession")) L("patch: IsRemoteSession -> false");
-
-                Type d2 = a.GetType("SafeExamBrowser.Monitoring.Keyboard.KeyboardInterceptor");
-                if (d2 != null && Patcher.ForceFalse(d2, "KeyboardHookCallback")) L("patch: KeyboardHookCallback -> false");
+                if (Patcher.ForceFalse(d1, "IsRemoteSession")) LO("patch: IsRemoteSession -> false");
 
                 Type d3 = a.GetType("SafeExamBrowser.Monitoring.VirtualMachineDetector");
-                if (d3 != null && Patcher.ForceFalse(d3, "IsVirtualMachine")) L("patch: IsVirtualMachine -> false");
+                if (Patcher.ForceFalse(d3, "IsVirtualMachine")) LO("patch: IsVirtualMachine -> false");
 
-                // let the user start whatever they want: no kill loop, nothing "not allowed"
+                // SEB's own low level keyboard hook: keep it installed but let every combination
+                // through (Alt+Tab, Win, Ctrl+Esc, ...).
+                Type d2 = a.GetType("SafeExamBrowser.Monitoring.Keyboard.KeyboardInterceptor");
+                if (Patcher.ForceFalse(d2, "KeyboardHookCallback")) LO("patch: KeyboardHookCallback -> false");
+
+                // Native mouse hook only enforces AllowRightButton / AllowMiddleButton; when the
+                // exam config forbids them SEB swallows them machine wide, which breaks every
+                // other app you switch to. Force "not handled".
+                Type mi = a.GetType("SafeExamBrowser.Monitoring.Mouse.MouseInterceptor");
+                if (Patcher.ForceFalse(mi, "MouseHookCallback")) LO("patch: MouseHookCallback -> false");
+
+                // no kill loop, nothing "not allowed", no window hiding
                 Type am = a.GetType("SafeExamBrowser.Monitoring.Applications.ApplicationMonitor");
                 if (am != null)
                 {
-                    if (Patcher.ForceAll(am, "MonitorProcesses", false) > 0) L("patch: ApplicationMonitor.MonitorProcesses -> nop");
-                    if (Patcher.ForceAll(am, "MonitorWindows", false) > 0) L("patch: ApplicationMonitor.MonitorWindows -> nop");
-                    if (Patcher.ForceAll(am, "TryTerminate", false) > 0) L("patch: ApplicationMonitor.TryTerminate -> false");
-                    if (Patcher.ForceAll(am, "TryHide", false) > 0) L("patch: ApplicationMonitor.TryHide -> false");
-                    if (Patcher.ForceAll(am, "IsAllowed", true) > 0) L("patch: ApplicationMonitor.IsAllowed -> true");
-                    if (Patcher.ForceAll(am, "SystemEvent_WindowChanged", false) > 0) L("patch: ApplicationMonitor.SystemEvent_WindowChanged -> nop");
-                    if (Patcher.ForceAll(am, "Timer_Elapsed", false) > 0) L("patch: ApplicationMonitor.Timer_Elapsed -> nop");
-                    if (Patcher.ForceAll(am, "HandleExplorerStart", false) > 0) L("patch: ApplicationMonitor.HandleExplorerStart -> nop");
+                    if (Patcher.ForceAll(am, "MonitorProcesses", false) > 0) LO("patch: ApplicationMonitor.MonitorProcesses -> nop");
+                    if (Patcher.ForceAll(am, "MonitorWindows", false) > 0) LO("patch: ApplicationMonitor.MonitorWindows -> nop");
+                    if (Patcher.ForceAll(am, "TryTerminate", false) > 0) LO("patch: ApplicationMonitor.TryTerminate -> false");
+                    if (Patcher.ForceAll(am, "TryHide", false) > 0) LO("patch: ApplicationMonitor.TryHide -> false");
+                    if (Patcher.ForceAll(am, "IsAllowed", true) > 0) LO("patch: ApplicationMonitor.IsAllowed -> true");
+                    if (Patcher.ForceAll(am, "SystemEvent_WindowChanged", false) > 0) LO("patch: ApplicationMonitor.SystemEvent_WindowChanged -> nop");
+                    if (Patcher.ForceAll(am, "Timer_Elapsed", false) > 0) LO("patch: ApplicationMonitor.Timer_Elapsed -> nop");
+                    if (Patcher.ForceAll(am, "HandleExplorerStart", false) > 0) LO("patch: ApplicationMonitor.HandleExplorerStart -> nop");
                 }
 
-                // SEB empties the Windows clipboard on a timer: screenshots / copied text vanish.
+                // SEB empties the clipboard on a timer: screenshots / copied text vanish.
                 Type cb = a.GetType("SafeExamBrowser.Monitoring.Clipboard");
                 if (cb != null)
                 {
-                    if (Patcher.ForceAll(cb, "Timer_Elapsed", false) > 0) L("patch: Clipboard.Timer_Elapsed -> nop");
-                    if (Patcher.ForceAll(cb, "Terminate", false) > 0) L("patch: Clipboard.Terminate -> nop");
+                    if (Patcher.ForceAll(cb, "Timer_Elapsed", false) > 0) LO("patch: Clipboard.Timer_Elapsed -> nop");
+                    if (Patcher.ForceAll(cb, "Terminate", false) > 0) LO("patch: Clipboard.Terminate -> nop");
                 }
 
-                DisplayPatch.Apply(a);
+                if (!_displayPatched) _displayPatched = DisplayPatch.Apply(a);
                 return;
             }
 
             if (n == "SafeExamBrowser.UserInterface.Shared")
             {
-                Patched.Add(a);
+                // Mode B: a session with screen proctoring must keep SEB's own capture protection,
+                // otherwise GetWindowDisplayAffinity() == 0 on the exam window is itself a flag.
+                if (SafeGet("SEBPATCH_KEEP_WDA") == "1")
+                {
+                    LO("patch: WindowGuard kept (SEBPATCH_KEEP_WDA=1)");
+                    return;
+                }
                 // WindowGuard is what calls SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE).
-                // With Register/Guard turned into a no-op SEB never stamps its window, so every
-                // screenshot tool (and our own F9) sees real pixels again.
+                // Register/Guard/Triage all have to go: Triage re-applies Guard whenever a window
+                // is activated, so nop'ing only the first two let the guard come back later.
                 Type wg = a.GetType("SafeExamBrowser.UserInterface.Shared.WindowGuard");
                 if (wg != null)
                 {
-                    if (Patcher.ForceVoid(wg, "Register")) L("patch: WindowGuard.Register -> nop");
-                    if (Patcher.ForceVoid(wg, "Guard")) L("patch: WindowGuard.Guard -> nop");
+                    if (Patcher.ForceVoid(wg, "Register")) LO("patch: WindowGuard.Register -> nop");
+                    if (Patcher.ForceVoid(wg, "Guard")) LO("patch: WindowGuard.Guard -> nop");
+                    if (Patcher.ForceVoid(wg, "Triage")) LO("patch: WindowGuard.Triage -> nop");
                 }
-            }
-        }
-        static void Patrol()
-        {
-            for (int i = 0; i < 900; i++)
-            {
-                foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    try { PatchAssembly(a); } catch { }
-                }
-                Thread.Sleep(100);
             }
         }
 
-        // ---------- job 1 ----------
+        // Assemblies can be loaded long after the session started; keep the sweep going but with
+        // a cheap backoff instead of hammering GetAssemblies() ten times a second forever.
+        static void Patrol()
+        {
+            int fast = 600;          // 600 x 100 ms  = 1 min tight polling
+            int slow = 2400;         // 2400 x 500 ms = 20 min slow polling
+            for (int i = 0; i < fast + slow; i++)
+            {
+                try
+                {
+                    Assembly[] list = AppDomain.CurrentDomain.GetAssemblies();
+                    for (int k = 0; k < list.Length; k++)
+                    {
+                        try { PatchAssembly(list[k]); } catch { }
+                    }
+                }
+                catch (Exception e) { L("patrol err " + e.Message); }
+                Thread.Sleep(i < fast ? 100 : 500);
+            }
+        }
+
+        // ------------------------------------------------------------------ job 1: capturable windows
+
+        static readonly HashSet<long> _wdaLogged = new HashSet<long>();
+
         static void Watchdog()
         {
             int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
@@ -177,7 +301,7 @@ namespace SebPatch
             {
                 try
                 {
-                    var list = new List<IntPtr>();
+                    var list = new List<IntPtr>(16);
                     Native.EnumWindows(delegate(IntPtr h, IntPtr l)
                     {
                         uint pp; Native.GetWindowThreadProcessId(h, out pp);
@@ -189,47 +313,47 @@ namespace SebPatch
                     {
                         uint aff;
                         if (!Native.GetWindowDisplayAffinity(list[i], out aff)) continue;
-                        if (aff != 0)
-                        {
-                            bool ok = Native.SetWindowDisplayAffinity(list[i], 0);
-                            L("clear WDA hwnd=0x" + list[i].ToInt64().ToString("X") + " was=" + aff + " ok=" + ok);
-                        }
+                        if (aff == 0) continue;
+                        bool ok = Native.SetWindowDisplayAffinity(list[i], 0);
+                        long key = list[i].ToInt64();
+                        if (_wdaLogged.Add(key))
+                            L("clear WDA hwnd=0x" + key.ToString("X") + " was=" + aff + " ok=" + ok);
                     }
                 }
                 catch (Exception e) { L("wd err " + e.Message); }
 
                 try
                 {
-                    // SEB's window is topmost full screen; while another app has focus, drop it out of
-                    // the topmost band so the app you switched to is actually visible.
+                    // SEB's window is topmost full screen; while another app has focus, drop it out
+                    // of the topmost band so the app you switched to is actually visible.
                     IntPtr fg = Native.GetForegroundWindow();
                     if (fg != IntPtr.Zero && !IsExamWindow(fg))
                     {
-                        int pidMe = System.Diagnostics.Process.GetCurrentProcess().Id;
-                        var sebWins = new List<IntPtr>();
+                        var sebWins = new List<IntPtr>(8);
                         Native.EnumWindows(delegate(IntPtr h, IntPtr l)
                         {
                             if (IsExamWindow(h) && Native.IsWindowVisible(h)) sebWins.Add(h);
                             return true;
                         }, IntPtr.Zero);
-                        foreach (IntPtr h in sebWins)
+                        for (int i = 0; i < sebWins.Count; i++)
                         {
+                            IntPtr h = sebWins[i];
                             int ex = (int)Native.GetWindowLongPtr(h, -20).ToInt64();
                             if ((ex & 0x8) != 0)   // WS_EX_TOPMOST
                             {
                                 Native.SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-                                L("demoted SEB window 0x" + h.ToInt64().ToString("X") + " (other app focused)");
                             }
                         }
                     }
                 }
                 catch { }
 
-                Thread.Sleep(200);
+                Thread.Sleep(400);
             }
         }
 
-        // ---------- job 2 / 3 ----------
+        // ------------------------------------------------------------------ job 2/3: keyboard
+
         [StructLayout(LayoutKind.Sequential)]
         struct KB { public uint vk; public uint scan; public uint flags; public uint time; public IntPtr extra; }
 
@@ -237,27 +361,34 @@ namespace SebPatch
         static IntPtr _hook = IntPtr.Zero;
         static DateTime _last = DateTime.MinValue;
 
+        static bool EnvOff(string name)
+        {
+            string v = SafeGet(name);
+            return v == "0" || v == "false";
+        }
+
         static void Keyboard()
         {
+            if (EnvOff("SEBPATCH_KBHOOK")) { L("kbd: disabled by env"); return; }
             _proc = Callback;
             _hook = Native.SetWindowsHookEx(13, _proc, Native.GetModuleHandle(null), 0);
-            L("hook=" + _hook.ToInt64() + " err=" + Marshal.GetLastWin32Error());
+            L("hook=0x" + _hook.ToInt64().ToString("X") + (_hook == IntPtr.Zero ? " FAILED err=" + Marshal.GetLastWin32Error() : " ok"));
 
-            // Low level hooks run newest-first. SEB installs its own keyboard interceptor when the
-            // session starts, i.e. AFTER us, which would let it eat Alt+Tab before we ever see it.
-            // Re-installing every second keeps ours at the head of the chain.
+            // Low level hooks run newest-first and SEB installs its own interceptor when the
+            // session starts. We neutralise that callback anyway, so a slow re-arm is enough:
+            // it only covers the case where SEB replaces the whole hook chain.
             var rearm = new Thread(delegate()
             {
                 int n = 0;
                 while (true)
                 {
-                    Thread.Sleep(1000);
+                    Thread.Sleep(15000);
                     try
                     {
                         if (_hook != IntPtr.Zero) Native.UnhookWindowsHookEx(_hook);
                         _hook = Native.SetWindowsHookEx(13, _proc, Native.GetModuleHandle(null), 0);
                         n++;
-                        if (n % 30 == 0) L("hook re-armed x" + n + " handle=" + _hook.ToInt64());
+                        if (n % 4 == 0) L("hook re-armed x" + n + " handle=" + _hook.ToInt64());
                     }
                     catch { }
                 }
@@ -276,7 +407,7 @@ namespace SebPatch
                 if (nCode >= 0 && ((int)wParam == 0x100 || (int)wParam == 0x104))
                 {
                     KB k = (KB)Marshal.PtrToStructure(lParam, typeof(KB));
-                    if (k.vk == 0x2C || k.vk == 0x78)                 // PrintScreen / F9
+                    if (k.vk == 0x2C || k.vk == 0x78)                 // PrintScreen / F9 = capture
                     {
                         if ((DateTime.UtcNow - _last).TotalMilliseconds > 400)
                         {
@@ -285,12 +416,21 @@ namespace SebPatch
                         }
                         return (IntPtr)1;
                     }
-                    if (k.vk == 0x79)                                  // F10 = quay lai SEB
+                    if (k.vk == 0x79)                                  // F10 = back to the exam
                     {
                         if ((DateTime.UtcNow - _last).TotalMilliseconds > 300)
                         {
                             _last = DateTime.UtcNow;
                             TriggerRestore();
+                        }
+                        return (IntPtr)1;
+                    }
+                    if (k.vk == 0x77)                                  // F8 = hide the exam window
+                    {
+                        if ((DateTime.UtcNow - _last).TotalMilliseconds > 300)
+                        {
+                            _last = DateTime.UtcNow;
+                            HideExamWindows();
                         }
                         return (IntPtr)1;
                     }
@@ -326,8 +466,9 @@ namespace SebPatch
             ShowExamWindows();
         }
 
-        // Polling fallback: GetAsyncKeyState still reports the physical key even when SEB's own
-        // low level hook eats the event, so this works no matter who is first in the hook chain.
+        // Polling fallback: GetAsyncKeyState still reports the physical key even when a hook eats
+        // the event. Backs off when SEB is not the foreground app - nobody needs Alt+Tab detection
+        // while another window already has focus, and it keeps the idle cost near zero.
         static void PollKeys()
         {
             bool altTabWas = false, f10Was = false;
@@ -335,7 +476,10 @@ namespace SebPatch
             {
                 try
                 {
-                    Thread.Sleep(20);
+                    IntPtr fg = Native.GetForegroundWindow();
+                    bool own = fg != IntPtr.Zero && IsExamWindow(fg);
+                    Thread.Sleep(own ? 25 : 250);
+
                     bool alt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
                     bool tab = (Native.GetAsyncKeyState(0x09) & 0x8000) != 0;
                     bool f10 = (Native.GetAsyncKeyState(0x79) & 0x8000) != 0;
@@ -345,9 +489,10 @@ namespace SebPatch
                     altTabWas = altTab;
                     f10Was = f10;
                 }
-                catch { }
+                catch { Thread.Sleep(200); }
             }
         }
+
         static IntPtr _hDefault = IntPtr.Zero;
         static int _cycle = 0;
 
@@ -374,8 +519,6 @@ namespace SebPatch
             {
                 try
                 {
-                    if (!Native.SetThreadDesktop(_hDefault)) L("SetThreadDesktop failed err=" + Marshal.GetLastWin32Error());
-                    Thread.Sleep(150);
                     RestoreTray();
                     ActivateNext();
                 }
@@ -394,16 +537,14 @@ namespace SebPatch
                 if (t != IntPtr.Zero)
                 {
                     Native.ShowWindow(t, 5);
-                    L("tray restored " + cls[i]);
                 }
             }
         }
 
         static void ActivateNext()
         {
-            // give the desktop switch a moment, then look for anything real to bring forward
             var list = new List<IntPtr>();
-            for (int attempt = 0; attempt < 12 && list.Count == 0; attempt++)
+            for (int attempt = 0; attempt < 6 && list.Count == 0; attempt++)
             {
                 list.Clear();
                 Native.EnumWindows(delegate(IntPtr h, IntPtr l)
@@ -438,6 +579,7 @@ namespace SebPatch
             Native.GetWindowText(target, tb, 256);
             L("target: " + tb + " (" + list.Count + " candidates)");
         }
+
         static bool IsExamWindow(IntPtr h)
         {
             uint pp = Native.Pid2(h);
@@ -451,8 +593,8 @@ namespace SebPatch
         }
 
         // SEB runs full screen, always-on-top and re-grabs the foreground every second, so pushing
-        // it behind is not enough: hide its top level windows while the user is away, F10 shows them
-        // again (and SEB keeps running, it never notices more than a hidden window).
+        // it behind is not enough: hide its top level windows while the user is away, F10 shows
+        // them again (SEB keeps running, it never notices more than a hidden window).
         static List<IntPtr> _hidden = new List<IntPtr>();
 
         static void HideExamWindows()
@@ -464,11 +606,11 @@ namespace SebPatch
                 if (IsExamWindow(h)) seb.Add(h);
                 return true;
             }, IntPtr.Zero);
-            foreach (IntPtr h in seb)
+            for (int i = 0; i < seb.Count; i++)
             {
-                if (!Native.IsWindowVisible(h)) continue;
-                Native.ShowWindow(h, 0);            // SW_HIDE
-                _hidden.Add(h);
+                if (!Native.IsWindowVisible(seb[i])) continue;
+                Native.ShowWindow(seb[i], 0);            // SW_HIDE
+                _hidden.Add(seb[i]);
             }
             L("hid " + _hidden.Count + " SEB window(s)");
         }
@@ -476,10 +618,10 @@ namespace SebPatch
         static void ShowExamWindows()
         {
             int n = 0;
-            foreach (IntPtr h in _hidden)
+            for (int i = 0; i < _hidden.Count; i++)
             {
-                if (!Native.IsWindowExists(h)) continue;
-                Native.ShowWindow(h, 5);            // SW_SHOW
+                if (!Native.IsWindowExists(_hidden[i])) continue;
+                Native.ShowWindow(_hidden[i], 5);        // SW_SHOW
                 n++;
             }
             _hidden.Clear();
@@ -507,6 +649,7 @@ namespace SebPatch
             }, IntPtr.Zero);
             return best;
         }
+
         static void Shot()
         {
             try
@@ -576,7 +719,114 @@ namespace SebPatch
         }
     }
 
-
+    // ------------------------------------------------------------------------------------------
+    //  Freezer: suspend every other thread of this process while a code patch is written.
+    //  Patching a JIT prologue while another thread is executing inside it produces torn opcodes
+    //  and an AccessViolation - one of the ways the exam session used to die "for no reason".
+    // ------------------------------------------------------------------------------------------
+    public static class Freezer
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct THREADENTRY32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ThreadID;
+            public uint th32OwnerProcessID;
+            public int tpBasePri;
+            public int tpDeltaPri;
+            public uint dwFlags;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool Thread32First(IntPtr snap, ref THREADENTRY32 te);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool Thread32Next(IntPtr snap, ref THREADENTRY32 te);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenThread(uint access, bool inherit, uint tid);
+        [DllImport("kernel32.dll")]
+        static extern uint SuspendThread(IntPtr h);
+        [DllImport("kernel32.dll")]
+        static extern uint ResumeThread(IntPtr h);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr h);
+
+        const uint TH32CS_SNAPTHREAD = 0x00000004;
+        const uint THREAD_SUSPEND_RESUME = 0x0002;
+
+        static readonly object Gate = new object();
+
+        // false while the payload is still doing its startup pass (no live code to protect yet),
+        // true once SEB starts running and late patches can land on executing methods.
+        public static volatile bool Armed;
+
+        public static bool Enabled
+        {
+            get
+            {
+                if (!Armed) return false;
+                string v = null;
+                try { v = Environment.GetEnvironmentVariable("SEBPATCH_NO_FREEZE", EnvironmentVariableTarget.Machine); }
+                catch { }
+                return v != "1";
+            }
+        }
+
+        // Runs body with every other thread suspended. Best effort: threads that cannot be opened
+        // (protected, already dead) are skipped, and the body still runs.
+        public static void Run(Action body)
+        {
+            if (!Enabled) { body(); return; }
+            if (!Monitor.TryEnter(Gate, 2000)) { body(); return; }
+            var handles = new List<IntPtr>(64);
+            try
+            {
+                SuspendAll(handles);
+                body();
+            }
+            finally
+            {
+                for (int i = 0; i < handles.Count; i++)
+                {
+                    try { ResumeThread(handles[i]); } catch { }
+                    try { CloseHandle(handles[i]); } catch { }
+                }
+                Monitor.Exit(Gate);
+            }
+        }
+
+        static void SuspendAll(List<IntPtr> handles)
+        {
+            IntPtr snap = IntPtr.Zero;
+            try
+            {
+                uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+                uint own = GetCurrentThreadId();
+                snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+                if (snap == IntPtr.Zero) return;
+                var te = new THREADENTRY32();
+                te.dwSize = (uint)Marshal.SizeOf(typeof(THREADENTRY32));
+                if (!Thread32First(snap, ref te)) return;
+                do
+                {
+                    if (te.th32OwnerProcessID != me) continue;
+                    if (te.th32ThreadID == own) continue;
+                    IntPtr h = OpenThread(THREAD_SUSPEND_RESUME, false, te.th32ThreadID);
+                    if (h == IntPtr.Zero) continue;
+                    if (SuspendThread(h) == 0xFFFFFFFF) { CloseHandle(h); continue; }
+                    handles.Add(h);
+                }
+                while (Thread32Next(snap, ref te));
+            }
+            catch { }
+            finally { if (snap != IntPtr.Zero) try { CloseHandle(snap); } catch { } }
+        }
+
+        [DllImport("kernel32.dll")]
+        static extern uint GetCurrentThreadId();
+    }
 
     public static class Native
     {
@@ -618,32 +868,33 @@ namespace SebPatch
         public static bool IsWindowExists(IntPtr h) { return IsWindow(h); }
     }
 
-
-
     public static class DisplayPatch
     {
         // SEB counts every monitor WMI reports (Win32/WmiMonitorID), including screens that are
         // physically connected but switched off. IgnoreError=false => shutdown. The counting is done
         // with cached compiler-generated predicates in DisplayMonitor+<>c (static fields <>9__13_0..3);
         // replacing them with "always false" makes every count 0, so 0 <= AllowedDisplays passes.
-        public static void Apply(Assembly a)
+        public static bool Apply(Assembly a)
         {
             Type monitor = a.GetType("SafeExamBrowser.Monitoring.Display.DisplayMonitor");
-            if (monitor == null) return;
+            if (monitor == null) return false;
             Type nested = monitor.GetNestedType("<>c", BindingFlags.Public | BindingFlags.NonPublic);
             Type display = a.GetType("SafeExamBrowser.Monitoring.Display.Display");
-            if (nested == null || display == null) return;
+            if (nested == null || display == null) return false;
 
             Type del = typeof(Func<,>).MakeGenericType(display, typeof(bool));
             Delegate no = MakeConstFalse(del, display);
             int n = 0;
-            foreach (FieldInfo f in nested.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+            FieldInfo[] fields = nested.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            for (int i = 0; i < fields.Length; i++)
             {
+                FieldInfo f = fields[i];
                 if (!f.Name.StartsWith("<>9__")) continue;
                 if (f.FieldType != del) continue;
                 try { f.SetValue(null, no); n++; } catch { }
             }
-            if (n > 0) Agent.L("patch: display predicates -> " + n + " x false");
+            if (n > 0) Agent.LO("patch: display predicates -> " + n + " x false");
+            return n > 0;
         }
 
         static Delegate MakeConstFalse(Type delegateType, Type argType)
@@ -653,9 +904,12 @@ namespace SebPatch
             il.Emit(OpCodes.Ldc_I4_0);
             il.Emit(OpCodes.Ret);
             return dm.CreateDelegate(delegateType);
-        }    }
+        }
+    }
 
-    // Rewrite a boolean-returning method so it always returns false.
+    // ------------------------------------------------------------------------------------------
+    //  Patcher: rewrite a JITted method body. All writes go through Freezer and are idempotent.
+    // ------------------------------------------------------------------------------------------
     public static class Patcher
     {
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -667,75 +921,35 @@ namespace SebPatch
 
         const uint PAGE_EXECUTE_READWRITE = 0x40;
 
+        static readonly byte[] FalseBytes = new byte[] { 0x31, 0xC0, 0xC3 };                 // xor eax,eax ; ret
+        static readonly byte[] TrueBytes = new byte[] { 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3 }; // mov eax,1 ; ret
+        static readonly byte[] VoidBytes = new byte[] { 0xC3 };                              // ret
+
+        // ---- public API ---------------------------------------------------------------------
+
         public static bool ForceFalse(Type t, string methodName)
         {
             if (t == null) return false;
             var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
             MethodInfo m = null;
             try { m = t.GetMethod(methodName, flags); } catch { }
-            if (m == null) return false;
             return ForceFalse(m);
         }
 
-        // patch every overload with this name whose return type matches
-        public static int ForceAll(Type t, string methodName, bool returnValue)
+        public static bool ForceFalseAll(Type t, string methodName)
         {
-            if (t == null) return 0;
+            if (t == null) return false;
             int n = 0;
             var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-            foreach (MethodInfo m in t.GetMethods(flags))
+            MethodInfo[] all = t.GetMethods(flags);
+            for (int i = 0; i < all.Length; i++)
             {
-                if (m.Name != methodName) continue;
-                if (m.ReturnType == typeof(bool))
-                {
-                    if (PatchBool(m, returnValue)) n++;
-                }
-                else if (m.ReturnType == typeof(void))
-                {
-                    if (ForceVoidMethod(m)) n++;
-                }
+                if (all[i].Name != methodName) continue;
+                if (ForceFalse(all[i])) n++;
             }
-            return n;
+            return n > 0;
         }
 
-        static bool PatchBool(MethodInfo m, bool value)
-        {
-            try
-            {
-                RuntimeHelpers.PrepareMethod(m.MethodHandle);
-                IntPtr fn = m.MethodHandle.GetFunctionPointer();
-                if (fn == IntPtr.Zero) return false;
-                byte[] code = value
-                    ? new byte[] { 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3 }
-                    : new byte[] { 0x31, 0xC0, 0xC3 };
-                uint old;
-                if (!VirtualProtect(fn, (UIntPtr)code.Length, PAGE_EXECUTE_READWRITE, out old)) return false;
-                Marshal.Copy(code, 0, fn, code.Length);
-                uint ignored;
-                VirtualProtect(fn, (UIntPtr)code.Length, old, out ignored);
-                FlushInstructionCache(GetCurrentProcess(), fn, (UIntPtr)code.Length);
-                return true;
-            }
-            catch { return false; }
-        }
-
-        static bool ForceVoidMethod(MethodInfo m)
-        {
-            try
-            {
-                RuntimeHelpers.PrepareMethod(m.MethodHandle);
-                IntPtr fn = m.MethodHandle.GetFunctionPointer();
-                if (fn == IntPtr.Zero) return false;
-                uint old;
-                if (!VirtualProtect(fn, (UIntPtr)1, PAGE_EXECUTE_READWRITE, out old)) return false;
-                Marshal.WriteByte(fn, 0, 0xC3);
-                uint ignored;
-                VirtualProtect(fn, (UIntPtr)1, old, out ignored);
-                FlushInstructionCache(GetCurrentProcess(), fn, (UIntPtr)1);
-                return true;
-            }
-            catch { return false; }
-        }
         public static bool ForceTrue(Type t, string methodName)
         {
             if (t == null) return false;
@@ -743,26 +957,9 @@ namespace SebPatch
             MethodInfo m = null;
             try { m = t.GetMethod(methodName, flags); } catch { }
             if (m == null || m.ReturnType != typeof(bool)) return false;
-            try
-            {
-                RuntimeHelpers.PrepareMethod(m.MethodHandle);
-                IntPtr fn = m.MethodHandle.GetFunctionPointer();
-                if (fn == IntPtr.Zero) return false;
-                uint old;
-                if (!VirtualProtect(fn, (UIntPtr)6, PAGE_EXECUTE_READWRITE, out old)) return false;
-                Marshal.WriteByte(fn, 0, 0xB8);   // mov eax, 1
-                Marshal.WriteByte(fn, 1, 0x01);
-                Marshal.WriteByte(fn, 2, 0x00);
-                Marshal.WriteByte(fn, 3, 0x00);
-                Marshal.WriteByte(fn, 4, 0x00);
-                Marshal.WriteByte(fn, 5, 0xC3);   // ret
-                uint ignored;
-                VirtualProtect(fn, (UIntPtr)6, old, out ignored);
-                FlushInstructionCache(GetCurrentProcess(), fn, (UIntPtr)6);
-                return true;
-            }
-            catch { return false; }
+            return Write(m, TrueBytes, 0);
         }
+
         public static bool ForceVoid(Type t, string methodName)
         {
             if (t == null) return false;
@@ -770,70 +967,87 @@ namespace SebPatch
             MethodInfo m = null;
             try { m = t.GetMethod(methodName, flags); } catch { }
             if (m == null || m.ReturnType != typeof(void)) return false;
-            try
-            {
-                RuntimeHelpers.PrepareMethod(m.MethodHandle);
-                IntPtr fn = m.MethodHandle.GetFunctionPointer();
-                if (fn == IntPtr.Zero) return false;
-                uint old;
-                if (!VirtualProtect(fn, (UIntPtr)1, PAGE_EXECUTE_READWRITE, out old)) return false;
-                Marshal.WriteByte(fn, 0, 0xC3);          // ret
-                uint ignored;
-                VirtualProtect(fn, (UIntPtr)1, old, out ignored);
-                FlushInstructionCache(GetCurrentProcess(), fn, (UIntPtr)1);
-                return true;
-            }
-            catch { return false; }
+            return Write(m, VoidBytes, 0);
         }
+
         public static bool ForceFalse(MethodInfo m)
+        {
+            if (m == null || m.ReturnType != typeof(bool)) return false;
+            return Write(m, FalseBytes, 0);
+        }
+
+        // every overload with this name whose return type matches
+        public static int ForceAll(Type t, string methodName, bool returnValue)
+        {
+            if (t == null) return 0;
+            int n = 0;
+            var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+            MethodInfo[] all = t.GetMethods(flags);
+            for (int i = 0; i < all.Length; i++)
+            {
+                MethodInfo m = all[i];
+                if (m.Name != methodName) continue;
+                if (m.ReturnType == typeof(bool))
+                {
+                    if (Write(m, returnValue ? TrueBytes : FalseBytes, 0)) n++;
+                }
+                else if (m.ReturnType == typeof(void))
+                {
+                    if (Write(m, VoidBytes, 0)) n++;
+                }
+            }
+            return n;
+        }
+
+        // ---- core ---------------------------------------------------------------------------
+
+        static IntPtr Entry(MethodInfo m)
+        {
+            RuntimeHelpers.PrepareMethod(m.MethodHandle);
+            return m.MethodHandle.GetFunctionPointer();
+        }
+
+        static bool AlreadyPatched(IntPtr fn, byte[] code)
         {
             try
             {
-                if (m == null || m.ReturnType != typeof(bool)) return false;
-                RuntimeHelpers.PrepareMethod(m.MethodHandle);
-                IntPtr fn = m.MethodHandle.GetFunctionPointer();
-                if (fn == IntPtr.Zero) return false;
-
-                uint old;
-                if (!VirtualProtect(fn, (UIntPtr)3, PAGE_EXECUTE_READWRITE, out old)) return false;
-                Marshal.WriteByte(fn, 0, 0x31);   // xor eax, eax
-                Marshal.WriteByte(fn, 1, 0xC0);
-                Marshal.WriteByte(fn, 2, 0xC3);   // ret
-                uint ignored;
-                VirtualProtect(fn, (UIntPtr)3, old, out ignored);
-                FlushInstructionCache(GetCurrentProcess(), fn, (UIntPtr)3);
+                for (int i = 0; i < code.Length; i++)
+                    if (Marshal.ReadByte(fn, i) != code[i]) return false;
                 return true;
             }
             catch { return false; }
         }
+
+        static bool Write(MethodInfo m, byte[] code, int offset)
+        {
+            try
+            {
+                IntPtr fn = Entry(m);
+                if (fn == IntPtr.Zero) return false;
+                if (AlreadyPatched(fn, code)) return true;      // idempotent: never rewrite
+
+                bool ok = false;
+                Freezer.Run(delegate
+                {
+                    uint old;
+                    if (!VirtualProtect(fn, (UIntPtr)code.Length, PAGE_EXECUTE_READWRITE, out old)) return;
+                    // byte by byte on purpose: no managed array pinning while the other threads
+                    // are suspended (a pinned array could wait on a GC that we just froze).
+                    for (int i = 0; i < code.Length; i++) Marshal.WriteByte(fn, offset + i, code[i]);
+                    uint ignored;
+                    VirtualProtect(fn, (UIntPtr)code.Length, old, out ignored);
+                    FlushInstructionCache(GetCurrentProcess(), fn, (UIntPtr)code.Length);
+                    ok = true;
+                });
+                return ok;
+            }
+            catch { return false; }
+        }
+
+        public static bool ForceVoidMethod(MethodInfo m)
+        {
+            if (m == null) return false;
+            return Write(m, VoidBytes, 0);
+        }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

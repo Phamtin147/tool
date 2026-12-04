@@ -77,7 +77,7 @@ $hit = Get-ChildItem (Split-Path $gac) -Directory -ErrorAction SilentlyContinue 
 if (-not $hit) { throw "xac minh that bai: khong thay GAC entry cho version $ver" }
 "da xac minh    : $asm"
 ""
-if (-not $want) { $want = $newVersion }
+$want = $newVersion
 "xong: $old -> $want"
 "kiem tra: Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 25"
 

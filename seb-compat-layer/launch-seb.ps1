@@ -1,9 +1,10 @@
-﻿# launch-seb.ps1 - start SafeExamBrowser with the payload registered machine-wide.
-# The variables are copied from the Machine scope into THIS process so the child inherits them
-# even when explorer.exe still carries an environment block from before the install.
+# launch-seb.ps1 - start SafeExamBrowser with the payload registered machine-wide.
+# The variables are copied from the User/Machine scope into THIS process so the child inherits
+# them even when explorer.exe still carries an environment block from before the install.
 param(
     [string]$SebDir = '',
-    [string]$Config
+    [string]$Config,
+    [int]$TimeoutSec = 40
 )
 $ErrorActionPreference = 'Stop'
 # --- locate Safe Exam Browser (no hard-coded path) ---
@@ -16,22 +17,47 @@ if (-not (Test-Path $exe)) { throw "not found: $exe" }
 
 $asm  = [Environment]::GetEnvironmentVariable('APPDOMAIN_MANAGER_ASM',  'Machine')
 $type = [Environment]::GetEnvironmentVariable('APPDOMAIN_MANAGER_TYPE', 'Machine')
+if (-not $asm) {
+    $asm  = [Environment]::GetEnvironmentVariable('APPDOMAIN_MANAGER_ASM',  'User')
+    $type = [Environment]::GetEnvironmentVariable('APPDOMAIN_MANAGER_TYPE', 'User')
+}
 if (-not $asm -or -not $type) {
-    "WARNING: payload chua cai (thieu APPDOMAIN_MANAGER_* trong HKLM). Chay .\3-install-payload.ps1"
+    "WARNING: payload chua cai (thieu APPDOMAIN_MANAGER_*). Chay .\3-install-payload.ps1"
 } else {
     $env:APPDOMAIN_MANAGER_ASM  = $asm
     $env:APPDOMAIN_MANAGER_TYPE = $type
     "payload: $asm"
 }
 
+# a stale session in the service makes the Runtime die with
+# "service is mandatory but no connection could be established" - catch it before the exam
+$svc = Get-Service -Name 'SafeExamBrowser' -ErrorAction SilentlyContinue
+if ($svc -and $svc.Status -ne 'Running') {
+    "service is $($svc.Status) - restarting it first..."
+    try { Start-Service SafeExamBrowser -ErrorAction Stop } catch { "  could not start: $($_.Exception.Message)" }
+    Start-Sleep -Seconds 2
+}
+
+"starting: $exe $Config"
 if ($Config) { Start-Process $exe -ArgumentList "`"$Config`"" }
 else         { Start-Process $exe }
 
-# SEB kills the shell on start: bring the taskbar back so Win / Ctrl+Esc / taskbar work again.
-Start-Sleep -Seconds 12
+# wait for the client instead of sleeping a fixed 12 s: the shell can only be rebuilt once SEB
+# has actually killed explorer, and a slow machine otherwise ends up with no taskbar at all
+$clientUp = $false
+for ($i = 0; $i -lt $TimeoutSec; $i++) {
+    Start-Sleep -Seconds 1
+    if (Get-Process -Name 'SafeExamBrowser.Client' -ErrorAction SilentlyContinue) { $clientUp = $true; break }
+}
+if (-not $clientUp) {
+    "CANH BAO: SafeExamBrowser.Client chua len sau $TimeoutSec s."
+    "  - xem log runtime: $env:LOCALAPPDATA\SafeExamBrowser\Logs\*_Runtime.log"
+    "  - neu log bao 'no connection could be established' -> .\sua-service.cmd roi mo lai MOT lan"
+} else {
+    "client up"
+}
+
+Start-Sleep -Seconds 2
 try { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tools\bat-taskbar.ps1') } catch { }
 
-"started $exe"
-"verify: Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 20"
-
-
+"verify: Get-Content `"$env:TEMP\sebshots\payload.log`" -Tail 25"

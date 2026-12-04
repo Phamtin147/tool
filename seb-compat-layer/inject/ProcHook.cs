@@ -1,5 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -7,11 +6,14 @@ using System.Runtime.InteropServices;
 
 namespace SebPatch
 {
-    // Last resort that needs no native compiler:
-    // patch the JITted entry of System.Diagnostics.Process.Start(ProcessStartInfo) so that every
-    // child the exam runtime spawns gets APPDOMAIN_MANAGER_* injected, even if SEB builds a
-    // cleared environment block. Self-restoring hook (no trampoline): we put the original bytes
-    // back, call the real method, then re-arm.
+    // OPT-IN last resort (SEBPATCH_PROCHOOK=1) for clients that rebuild a cleared environment block
+    // before spawning their child processes.
+    //
+    // Status: EnvBridge.Install() already puts APPDOMAIN_MANAGER_* back into this process' own
+    // environment, so every child inherits them unless the parent explicitly clears psi.Environment.
+    // This JIT-entry detour only exists for that case. It is the most fragile construct of the whole
+    // payload (12 raw bytes at a shared method entry, restore/re-arm on every call), therefore it is
+    // disabled by default and every write is done with the other threads suspended.
     public static class ProcHook
     {
         const string ASM = "APPDOMAIN_MANAGER_ASM";
@@ -50,8 +52,7 @@ namespace SebPatch
 
                 _detour = Detour;
                 IntPtr target = Marshal.GetFunctionPointerForDelegate(_detour);
-                byte[] stub = BuildStub(target);
-                Write(_entry, stub);
+                Write(_entry, BuildStub(target));
                 _installed = true;
                 Agent.L("prochook: Process.Start(ProcessStartInfo) hooked at 0x" + _entry.ToInt64().ToString("X"));
                 return true;
@@ -68,14 +69,19 @@ namespace SebPatch
             return b;
         }
 
+        // freeze the other threads: a thread parked inside the 12 bytes we are restoring would
+        // otherwise execute a torn instruction stream.
         static void Write(IntPtr addr, byte[] bytes)
         {
-            uint old;
-            VirtualProtect(addr, (UIntPtr)bytes.Length, PAGE_EXECUTE_READWRITE, out old);
-            Marshal.Copy(bytes, 0, addr, bytes.Length);
-            uint ignored;
-            VirtualProtect(addr, (UIntPtr)bytes.Length, old, out ignored);
-            FlushInstructionCache(GetCurrentProcess(), addr, (UIntPtr)bytes.Length);
+            Freezer.Run(delegate
+            {
+                uint old;
+                VirtualProtect(addr, (UIntPtr)bytes.Length, PAGE_EXECUTE_READWRITE, out old);
+                for (int i = 0; i < bytes.Length; i++) Marshal.WriteByte(addr, i, bytes[i]);
+                uint ignored;
+                VirtualProtect(addr, (UIntPtr)bytes.Length, old, out ignored);
+                FlushInstructionCache(GetCurrentProcess(), addr, (UIntPtr)bytes.Length);
+            });
         }
 
         static Process Detour(ProcessStartInfo psi)
@@ -115,4 +121,3 @@ namespace SebPatch
         }
     }
 }
-

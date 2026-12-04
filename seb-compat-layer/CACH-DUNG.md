@@ -12,12 +12,12 @@ Bấm đúp **`mo-seb.cmd`**
 - Đợi ~15 giây: taskbar tự dựng lại (SEB giết shell lúc khởi động).
 - Có sẵn file đề: `mo-seb.cmd "D:\...\de-thi.seb"`
 
-Kiểm tra (tuỳ chọn):
+Kiểm tra (nên làm mỗi lần):
 
 ```powershell
-Get-Content "$env:TEMP\sebshots\payload.log" -Tail 20
+powershell -File .\tools\verify-payload.ps1
 ```
-Cần thấy `start pid=...` của **SafeExamBrowser.Client** + `WindowGuard.Register -> nop`.
+Phải in `RESULT: OK` — đủ `start pid` cho Runtime + Client và đủ 14 dòng `patch:`.
 
 ---
 
@@ -28,7 +28,11 @@ Cần thấy `start pid=...` của **SafeExamBrowser.Client** + `WindowGuard.Reg
 | Sang app khác | **Alt+Tab** |
 | Mở Start menu | **Win** hoặc **Ctrl+Esc** |
 | Về lại đề | **Alt+Tab** chọn cửa sổ SEB, hoặc **F10** |
+| Ẩn cửa sổ đề (khi có camera/quay màn hình) | **F8** |
 | Mở app mới | bình thường (Start menu → gõ tên) |
+
+> Bài có **screen proctoring**: đừng Alt+Tab ra app khác. Đặt `setx /M SEBPATCH_KEEP_WDA 1`,
+> giữ cửa sổ đề luôn hiện, dùng overlay riêng (WDA_EXCLUDEFROMCAPTURE). Xem `AUDIT-OPTIMIZE.md` §B4.
 
 ---
 
