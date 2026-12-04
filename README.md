@@ -21,10 +21,17 @@ Tổng hợp các công cụ tự động hóa, giải bài tập AI, hỗ trợ
 | **[`tool-auto-write/`](./tool-auto-write/README.md)** | **Tool Auto Write** | Bash / Python (`ydotool`) | Tự động gõ nội dung văn bản/code từ file vào các cửa sổ máy ảo VM, trình duyệt chống paste. |
 | **[`firefox-video-control/`](./firefox-video-control/README.md)** | **LevelUp Video Control** | Firefox Extension | Điều khiển phát video, tăng tốc 1.5x/2x/4x, tự động chuyển tab khi video kết thúc trên nền tảng LevelUp Akajob. |
 | **[`seb-compat-layer/`](./seb-compat-layer/README.md)** | **SEB Compatibility Layer** | Windows (.NET 4.8) | Khoi phuc Alt+Tab, taskbar, clipboard, chup man hinh va mo ung dung khi Safe Exam Browser chay kiosk; nap payload qua GAC + AppDomainManager, khong sua file SEB. |
+| **[`google-one-ultra/`](./google-one-ultra/README.md)** | **Google One Ultra — Plan A** | Python + Frida + ADB | Đọc offer ẩn (`eft-12m`) qua Play Billing để đăng ký Google One 30GB + Gmail Add-on 12 tháng 0 ₫, rồi hoán item sang `g1.ai.pro` (AI Ultra). Có GUI web, vá 4 lỗi thực tế, kèm phân tích vì sao đơn bị "Đã Bãi Bỏ". |
 
 ---
 
 ## Hướng dẫn nhanh cho các Tool mới
+
+### 0. [Google One Ultra — Plan A](./google-one-ultra/README.md)
+* **Cài đặt:** `python -m pip install "frida==16.5.9"` · thiết bị Android đã root + bật USB debugging
+* **Khởi chạy:** `cd google-one-ultra` rồi `Chay_GUI.bat` → mở `http://127.0.0.1:8770`
+* **Quy trình:** `Kiểm tra & Đẩy Frida` → `Xem Offer (chỉ đọc)` → `Bước 1` → *bấm "Đăng ký" trên máy* → `Đã mua xong → gửi y` → `Bước 2` → `Bước 3`
+* **Lưu ý:** tool không tự bấm mua; sau khi mua không tắt Google One 10 phút; đọc [README](./google-one-ultra/README.md) §7 trước khi thử.
 
 ### 1. [Stealth Invisible HUD](./stealth-invisible-hud/README.md)
 * **Khởi chạy:**
