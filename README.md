@@ -25,6 +25,15 @@ Tổng hợp các công cụ tự động hóa, giải bài tập AI, hỗ trợ
 
 ---
 
+## Bản gốc & backup
+
+- **[`full-backup/`](./full-backup/README.md)** — nguyên bộ tool đã tải về, không chỉnh sửa:
+  `ggai.pro.5tb.2028/` (ultra0.py 2329 dòng, setup_env.py, 6 file .bat tiếng Việt, platform-tools,
+  report offer thật), `Google_AI_Ultra-3-buoc/` (Plan A gốc + bản vá + ảnh checkout),
+  các file `.rar`/`.zip`/installer MuMu đi kèm. Tổng 40 MB, 60 file.
+- Muốn dùng thì vào [`google-one-ultra/`](./google-one-ultra/README.md); muốn đối chiếu đã sửa gì
+  thì xem [`google-one-ultra/CHANGELOG.md`](./google-one-ultra/CHANGELOG.md).
+
 ## Hướng dẫn nhanh cho các Tool mới
 
 ### 0. [Google One Ultra — Plan A](./google-one-ultra/README.md)
