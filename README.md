@@ -22,6 +22,7 @@ Tổng hợp các công cụ tự động hóa, giải bài tập AI, hỗ trợ
 | **[`firefox-video-control/`](./firefox-video-control/README.md)** | **LevelUp Video Control** | Firefox Extension | Điều khiển phát video, tăng tốc 1.5x/2x/4x, tự động chuyển tab khi video kết thúc trên nền tảng LevelUp Akajob. |
 | **[`seb-compat-layer/`](./seb-compat-layer/README.md)** | **SEB Compatibility Layer** | Windows (.NET 4.8) | Khoi phuc Alt+Tab, taskbar, clipboard, chup man hinh va mo ung dung khi Safe Exam Browser 3.10.x chay kiosk; payload qua GAC + AppDomainManager, khong sua file SEB. Ban 1.2: thread-freezer chong crash, patch MouseInterceptor/WindowGuard.Triage, proxy tunnel + MITM theo host, `verify-payload` + smoke test. |
 | **[`google-one-ultra/`](./google-one-ultra/README.md)** | **Google One Ultra — Plan A** | Python + Frida + ADB | Đọc offer ẩn (`eft-12m`) qua Play Billing để đăng ký Google One 30GB + Gmail Add-on 12 tháng 0 ₫, rồi hoán item sang `g1.ai.pro` (AI Ultra). Có GUI web, vá 4 lỗi thực tế, kèm phân tích vì sao đơn bị "Đã Bãi Bỏ". |
+| **[`ezviz-studio-mod/`](./ezviz-studio-mod/README.md)** | **EZVIZ Studio V2.5.1 Mod** | Windows (C++ x86 / Qt4 / Python) | Bộ cài full offline EZVIZ Studio V2.5.1 + module mở rộng `winmm.dll`: mở khóa kéo giãn & Maximize mọi modal (`Remote Configuration`, `Download`, `CDeviceMgrFm`) chống cắt chữ ở 150% DPI, tự động fix lỗi mất tiếng `AAC-LC` (kênh `ch02`) và đổi tên/xếp thứ tự video theo giờ quay thực tế ngay khi tải xong. |
 
 ---
 
